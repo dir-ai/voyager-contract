@@ -1,25 +1,56 @@
 {
   "name": "@dir-ai/voyager-contract",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Voyager's cognitive nervous system: a versioned, model-independent contract for how one universal agent decomposes intent, discovers capabilities, orchestrates modular senses, links evidence into causal chains, acts through consent, and verifies. Contract + Capability Graph + Mission Graph.",
   "type": "module",
   "license": "MIT",
   "author": "dir-ai",
   "homepage": "https://github.com/dir-ai/voyager-contract#readme",
-  "repository": { "type": "git", "url": "git+https://github.com/dir-ai/voyager-contract.git" },
-  "bugs": { "url": "https://github.com/dir-ai/voyager-contract/issues" },
-  "keywords": ["ai-agents", "cognitive-architecture", "orchestration", "capability-graph", "mission-graph", "voyager", "model-context-protocol"],
-  "bin": { "voyager-contract": "dist/cli.js" },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dir-ai/voyager-contract.git"
+  },
+  "bugs": {
+    "url": "https://github.com/dir-ai/voyager-contract/issues"
+  },
+  "keywords": [
+    "ai-agents",
+    "cognitive-architecture",
+    "orchestration",
+    "capability-graph",
+    "mission-graph",
+    "voyager",
+    "model-context-protocol"
+  ],
+  "bin": {
+    "voyager-contract": "dist/cli.js"
+  },
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
-  "exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" } },
-  "files": ["dist/", "README.md", "LICENSE"],
-  "publishConfig": { "access": "public" },
-  "engines": { "node": ">=18" },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist/",
+    "README.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=18"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "prepublishOnly": "npm run build",
     "test": "npm run build && tsc -p tsconfig.test.json && node --test scripts/run-tests.mjs"
   },
-  "devDependencies": { "@types/node": "^20.0.0", "typescript": "^5.5.0" }
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "typescript": "^5.5.0"
+  }
 }

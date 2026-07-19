@@ -176,31 +176,40 @@ export interface CognitiveClaim {
   memoryCandidates: MemoryCandidate[]
 }
 
-let seq = 0
-/** Mint a claim. `now` is injected (never a hidden Date.now) so runs are
- *  reproducible and this stays usable inside deterministic orchestration. */
+/** Mint a claim. `now` is injected (never a hidden Date.now) AND the id is derived
+ *  deterministically from the claim's own content — so the SAME inputs always
+ *  produce the SAME claim, byte for byte. No hidden mutable global; running a
+ *  mission twice with the same `now` yields identical ids and identical state. */
 export function newClaim(
   init: Pick<CognitiveClaim, 'missionId' | 'sense' | 'operation' | 'verdict' | 'confidence'> & Partial<CognitiveClaim>,
   now: number,
 ): CognitiveClaim {
   const confidence = clamp01(init.confidence)
+  const version = init.version ?? 1
+  const id = init.id ?? `c-${hash32(`${init.missionId}|${init.sense}|${init.operation}|${init.verdict}|${now}|${version}`)}`
   return {
-    schemaVersion: CONTRACT_VERSION,
-    id: init.id ?? `c${(++seq).toString(36)}`,
-    version: 1,
-    createdAt: now,
-    strength: init.strength ?? strengthOf(confidence),
+    // Fresh arrays first; `...init` may override them; the authoritative computed
+    // fields come LAST so a caller can't spoof schemaVersion/createdAt/id/etc.
     evidence: [], provenance: [], entities: [], relationships: [], causalChain: [],
     hypotheses: [], contradictions: [], unknowns: [], suggestedNextProbes: [],
     predictedImpact: [], artifacts: [], memoryCandidates: [],
     ...init,
+    schemaVersion: CONTRACT_VERSION,
+    id,
+    version,
+    createdAt: now,
+    strength: init.strength ?? strengthOf(confidence),
     confidence,
   }
 }
 
 /** Merge a refinement into a prior claim (streaming / progressive update). The
- *  successor supersedes the prior, bumps the version, and unions the evidence. */
+ *  successor supersedes the prior, bumps the version, re-derives strength from the
+ *  new confidence, and returns FRESH copies of every array/collection — the prior
+ *  and the successor never share mutable state (a later push into one must not
+ *  bleed into the other). */
 export function refineClaim(prior: CognitiveClaim, patch: Partial<CognitiveClaim>, now: number): CognitiveClaim {
+  const confidence = patch.confidence != null ? clamp01(patch.confidence) : prior.confidence
   return {
     ...prior,
     ...patch,
@@ -208,12 +217,38 @@ export function refineClaim(prior: CognitiveClaim, patch: Partial<CognitiveClaim
     version: prior.version + 1,
     supersedes: `${prior.id}@${prior.version}`,
     createdAt: now,
-    confidence: patch.confidence != null ? clamp01(patch.confidence) : prior.confidence,
-    evidence: [...prior.evidence, ...(patch.evidence ?? [])],
+    confidence,
+    strength: patch.strength ?? strengthOf(confidence),
+    evidence: dedupeEvidence([...prior.evidence, ...(patch.evidence ?? [])]),
+    provenance: [...prior.provenance, ...(patch.provenance ?? [])],
     entities: dedupeById([...prior.entities, ...(patch.entities ?? [])]),
     relationships: [...prior.relationships, ...(patch.relationships ?? [])],
     causalChain: [...prior.causalChain, ...(patch.causalChain ?? [])],
+    hypotheses: [...prior.hypotheses, ...(patch.hypotheses ?? [])],
+    contradictions: [...prior.contradictions, ...(patch.contradictions ?? [])],
+    unknowns: [...new Set([...prior.unknowns, ...(patch.unknowns ?? [])])],
+    suggestedNextProbes: [...prior.suggestedNextProbes, ...(patch.suggestedNextProbes ?? [])],
+    predictedImpact: [...prior.predictedImpact, ...(patch.predictedImpact ?? [])],
+    artifacts: [...new Set([...prior.artifacts, ...(patch.artifacts ?? [])])],
+    memoryCandidates: [...prior.memoryCandidates, ...(patch.memoryCandidates ?? [])],
   }
+}
+
+/** Small, stable, non-cryptographic content hash (FNV-1a → base36) for deterministic ids. */
+function hash32(s: string): string {
+  let h = 0x811c9dc5
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i)
+    h = Math.imul(h, 0x01000193)
+  }
+  return (h >>> 0).toString(36)
+}
+function dedupeEvidence(xs: Evidence[]): Evidence[] {
+  const seen = new Set<string>()
+  return xs.filter((e) => {
+    const k = `${e.what}|${e.at ?? ''}`
+    return seen.has(k) ? false : (seen.add(k), true)
+  })
 }
 
 export function strengthOf(c: number): Strength {

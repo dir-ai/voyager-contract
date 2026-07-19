@@ -27,6 +27,10 @@ export interface Capability {
   /** Outcome history counters, used to update reliability. */
   runs: number
   wins: number
+  /** Beta prior derived from the SEEDED reliability (so the seed is the starting
+   *  point, and outcomes move it smoothly instead of a single run resetting it). */
+  priorWins: number
+  priorRuns: number
 }
 
 export interface CapabilityInit extends Partial<Capability> {
@@ -39,11 +43,22 @@ export interface CapabilityInit extends Partial<Capability> {
 export class CapabilityGraph {
   private caps = new Map<string, Capability>()
 
+  /** Prior strength: how many "virtual runs" the seeded reliability is worth. A
+   *  real outcome then moves the estimate ~1/(PRIOR_STRENGTH+1) of the way. */
+  private static readonly PRIOR_STRENGTH = 4
+
   register(init: CapabilityInit): Capability {
+    const reliability = init.reliability ?? 0.7
+    const k = CapabilityGraph.PRIOR_STRENGTH
     const cap: Capability = {
       produces: [], consumes: [], environments: [], mutating: false, cost: 1, deps: [],
-      reliability: 0.7, runs: 0, wins: 0,
+      runs: 0, wins: 0,
+      // Fold the seed into a Beta(priorWins, priorRuns-priorWins) prior so the
+      // estimate STARTS at the seed and updates from there — a single success can
+      // never drop a 0.85-seeded capability to 0.75 (the old hardwired-2/3 bug).
+      priorWins: reliability * k, priorRuns: k,
       ...init,
+      reliability,
     }
     this.caps.set(cap.id, cap)
     return cap
@@ -79,14 +94,14 @@ export class CapabilityGraph {
     return candidates.sort((a, b) => this.utility(b) - this.utility(a))[0]
   }
 
-  /** Record a run outcome; reliability is a smoothed win-rate (never brittle). */
+  /** Record a run outcome; reliability is the posterior win-rate blended with the
+   *  SEED-derived prior, so it starts at the seed and moves smoothly from there. */
   recordOutcome(id: string, success: boolean): void {
     const c = this.caps.get(id)
     if (!c) return
     c.runs++
     if (success) c.wins++
-    // Laplace-smoothed win rate, blended toward the prior so one run can't swing it.
-    c.reliability = (c.wins + 2) / (c.runs + 3)
+    c.reliability = (c.wins + c.priorWins) / (c.runs + c.priorRuns)
   }
 
   /** Which needed signals NO capability can produce — the agent's blind spots. */

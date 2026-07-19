@@ -57,6 +57,7 @@ export class MissionGraph {
   /** Attach a claim; auto-detects cross-sense contradictions against prior claims. */
   addClaim(claim: CognitiveClaim): CognitiveClaim {
     for (const prior of this.claims) {
+      if (prior.id === claim.id) continue // a refined version must not contradict itself
       const conflict = contradicts(prior, claim)
       if (conflict) claim.contradictions.push({ claimA: prior.id, claimB: claim.id, subject: conflict, note: `${prior.sense} vs ${claim.sense} disagree on ${conflict}` })
     }
@@ -83,27 +84,56 @@ export class MissionGraph {
   private bestNextProbe(): NextProbe | null {
     const probes = this.claims.flatMap((c) => c.suggestedNextProbes)
     if (!probes.length) return null
-    return probes.slice().sort((a, b) => b.expectedInformationGain / (b.cost ?? 1) - a.expectedInformationGain / (a.cost ?? 1))[0]
+    // utility = information gain per unit cost; guard cost 0 (Infinity/NaN) and a
+    // non-finite/negative gain so the comparator is always well-ordered.
+    const utility = (p: NextProbe): number => {
+      const gain = Number.isFinite(p.expectedInformationGain) ? Math.max(0, p.expectedInformationGain) : 0
+      return gain / Math.max(1e-6, p.cost ?? 1)
+    }
+    return probes.slice().sort((a, b) => utility(b) - utility(a))[0]
   }
 
   private causalChain(): CausalLink[] {
     return this.claims.flatMap((c) => c.causalChain).sort((a, b) => b.confidence - a.confidence)
   }
 
+  /** The root cause is a node that is a CAUSE but never an EFFECT in the chain
+   *  (in-degree 0) — a true source, not merely the highest-confidence edge (which
+   *  could be a mid-chain symptom). Cycle-safe: uses set membership, not a walk. */
+  private rootCause(chain: CausalLink[]): CausalLink | null {
+    if (!chain.length) return null
+    const effects = new Set(chain.map((l) => l.effect))
+    const roots = chain.filter((l) => !effects.has(l.cause)) // chain is already confidence-sorted
+    return (roots.length ? roots : chain)[0] ?? null
+  }
+
   state(): MissionState {
-    const openGoals = [...this.goals.values()].filter((g) => g.status === 'open')
+    const goals = [...this.goals.values()]
+    const openGoals = goals.filter((g) => g.status === 'open')
     const chain = this.causalChain()
-    const pendingAction = this.claims.find((c) => c.operation === 'act' && c.actionResult?.status === 'withheld') ?? null
+    // Surface an action that needs consent but hasn't cleanly received it: proposed
+    // or withheld, OR an 'applied' that still requires consent it never recorded.
+    const pendingAction =
+      this.claims.find(
+        (c) =>
+          c.operation === 'act' &&
+          (c.actionResult?.status === 'withheld' ||
+            c.actionResult?.status === 'proposed' ||
+            (c.actionResult?.requiresConsent === true && !c.actionResult?.consentedBy && c.actionResult?.status !== 'rolled-back' && c.actionResult?.status !== 'failed')),
+      ) ?? null
     const verified = this.claims.some((c) => c.operation === 'verify' && c.verification?.passed === true)
+    // A mission is satisfied only when EVERY goal is satisfied (a blocked goal is
+    // NOT done) and a verification passed — never "no open goals" alone.
+    const allGoalsSatisfied = goals.length > 0 && goals.every((g) => g.status === 'satisfied')
     return {
       openGoals,
       unknowns: [...new Set(this.claims.flatMap((c) => c.unknowns))],
       contradictions: this.claims.flatMap((c) => c.contradictions),
       bestNextProbe: this.bestNextProbe(),
       causalChain: chain,
-      rootCause: chain[0] ?? null,
+      rootCause: this.rootCause(chain),
       pendingAction,
-      satisfied: openGoals.length === 0 && verified,
+      satisfied: allGoalsSatisfied && verified,
     }
   }
 
@@ -113,9 +143,15 @@ export class MissionGraph {
   }
 }
 
-/** Two claims contradict when they assert incompatible verdicts about a shared
- *  entity (e.g. net says "network fine", web says "network is the bottleneck"). */
+/** Two claims contradict when they disagree on a shared HYPOTHESIS (one supports
+ *  what the other refutes — the reliable signal) or assert incompatible polarity
+ *  about a shared ENTITY (net says "network fine", web says "network is the
+ *  bottleneck"). Hypothesis conflict is checked first because it is unambiguous. */
 function contradicts(a: CognitiveClaim, b: CognitiveClaim): string | null {
+  for (const ha of a.hypotheses) {
+    const hb = b.hypotheses.find((h) => h.id === ha.id)
+    if (hb && ((ha.status === 'supported' && hb.status === 'refuted') || (ha.status === 'refuted' && hb.status === 'supported'))) return `hypothesis:${ha.id}`
+  }
   const shared = a.entities.map((e) => e.id).filter((id) => b.entities.some((e) => e.id === id))
   for (const id of shared) {
     const pa = polarityAbout(a, id)
@@ -125,15 +161,41 @@ function contradicts(a: CognitiveClaim, b: CognitiveClaim): string | null {
   return null
 }
 
-// A crude polarity read of a verdict about an entity: does the claim say it's a
-// problem (+) or fine (−)? Enough to catch cross-sense disagreement; the brain
-// resolves the nuance.
+const PROBLEM_KW = ['bottleneck', 'slow', 'fail', 'broken', 'blocked', 'vulnerable', 'exposed', 'unreachable', 'down', 'error']
+const FINE_KW = ['fine', 'ok', 'healthy', 'fast', 'clean', 'reachable', 'normal', 'secure', 'passing']
+const NEG = "(?:not|never|no|isn't|aren't|wasn't|weren't|n't|without)"
+
+/**
+ * Read whether a claim calls an entity a PROBLEM (+) or FINE (−), or null if
+ * unclear. Conservative on purpose: it reads only the CLAUSE that names the
+ * entity (so a multi-entity verdict can't attribute one entity's word to another),
+ * and it is NEGATION-AWARE ("not slow"/"isn't failing" → fine, not problem). If
+ * the entity isn't locatable in the verdict and the claim has several entities, it
+ * returns null rather than guessing — this is what stops spurious contradictions.
+ */
 function polarityAbout(c: CognitiveClaim, entityId: string): boolean | null {
-  if (!c.entities.some((e) => e.id === entityId)) return null
+  const ent = c.entities.find((e) => e.id === entityId)
+  if (!ent) return null
   const v = c.verdict.toLowerCase()
-  // "Healthy" wins first, so a negated problem ("not the bottleneck") reads as
-  // fine — otherwise the literal word "bottleneck" inside a negation flips it.
-  if (/\b(fine|ok|healthy|fast|clean|reachable|normal)\b/.test(v) || /\bnot\s+(the\s+|a\s+)?(bottleneck|cause|problem|issue)\b/.test(v)) return false
-  if (/\b(bottleneck|slow|fail|broken|blocked|vulnerable|exposed|is the cause)\b/.test(v)) return true
+  const label = (ent.label ?? '').toLowerCase()
+  let scope = v
+  if (label && v.includes(label)) scope = clauseAround(v, label)
+  else if (c.entities.length > 1) return null // ambiguous: can't attribute polarity
+  return readPolarity(scope)
+}
+
+function readPolarity(s: string): boolean | null {
+  const negated = (kw: string): boolean => new RegExp(`\\b${NEG}\\s+(?:\\w+\\s+){0,3}${kw}`).test(s)
+  for (const kw of PROBLEM_KW) if (new RegExp(`\\b${kw}`).test(s) && !negated(kw)) return true
+  for (const kw of FINE_KW) if (new RegExp(`\\b${kw}`).test(s) && !negated(kw)) return false
+  for (const kw of PROBLEM_KW) if (negated(kw)) return false // "not the bottleneck" → fine
   return null
+}
+
+/** The clause of a verdict that mentions `label` — split on punctuation + common
+ *  conjunctions so "the cache is healthy but the disk is the bottleneck" is read
+ *  per-entity, not as one blob. */
+function clauseAround(v: string, label: string): string {
+  const clauses = v.split(/[,;.]|\band\b|\bbut\b|\bwhile\b|\bwhereas\b|\bhowever\b/)
+  return clauses.find((cl) => cl.includes(label)) ?? v
 }

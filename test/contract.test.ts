@@ -73,3 +73,87 @@ test('end-to-end demo: satisfied mission, gated action withheld, root cause, mem
   // And it recorded capability outcomes (evaluation loop).
   assert.ok((capabilities.get('host.trace')?.runs ?? 0) >= 1)
 })
+
+// ── Regression tests for the closed adversarial findings ───────────────────
+
+test('H1: a seeded capability does not lose its seed after one success', () => {
+  const cg = new CapabilityGraph()
+  cg.register({ id: 'net.scan', sense: 'net', operations: ['observe'], description: 'x', produces: ['net:posture'], reliability: 0.85 })
+  const before = cg.get('net.scan')!.reliability
+  cg.recordOutcome('net.scan', true) // a SUCCESS
+  const after = cg.get('net.scan')!.reliability
+  assert.equal(before, 0.85)
+  assert.ok(after >= before, `a success must not lower reliability (was ${before}, now ${after})`)
+  assert.ok(after > 0.85 && after < 0.9)
+})
+
+test('M1: same inputs + same now → identical claim ids (deterministic, no hidden global)', () => {
+  const a = runSlowOrdersMission(1700000000000).mission.allClaims().map((c) => c.id)
+  const b = runSlowOrdersMission(1700000000000).mission.allClaims().map((c) => c.id)
+  assert.deepEqual(a, b)
+})
+
+test('M2: refineClaim recomputes strength from the new confidence', () => {
+  const weak = newClaim({ missionId: 'm', sense: 'net', operation: 'observe', verdict: 'x', confidence: 0.2 }, NOW)
+  assert.equal(weak.strength, 'weak')
+  const strong = refineClaim(weak, { confidence: 0.9 }, NOW + 1)
+  assert.equal(strong.confidence, 0.9)
+  assert.equal(strong.strength, 'strong') // not stuck at 'weak'
+})
+
+test('M3: refineClaim does not alias arrays — mutating the successor never touches the prior', () => {
+  const prior = newClaim({ missionId: 'm', sense: 'net', operation: 'observe', verdict: 'x', confidence: 0.6 }, NOW)
+  const next = refineClaim(prior, {}, NOW + 1)
+  next.contradictions.push({ claimA: 'a', claimB: 'b', subject: 's', note: 'n' })
+  next.unknowns.push('u')
+  assert.equal(prior.contradictions.length, 0)
+  assert.equal(prior.unknowns.length, 0)
+})
+
+test('M4: bestNextProbe survives a probe with cost 0 (no Infinity/NaN)', () => {
+  const mg = new MissionGraph('m', 'i', 'o')
+  mg.addClaim(newClaim({ missionId: 'm', sense: 'net', operation: 'observe', verdict: 'x', confidence: 0.6, suggestedNextProbes: [
+    { sense: 'net', description: 'zero-cost', expectedInformationGain: 0.5, cost: 0 },
+    { sense: 'repo', description: 'normal', expectedInformationGain: 0.9, cost: 2 },
+  ] }, NOW))
+  const p = mg.state().bestNextProbe
+  assert.ok(p) // does not throw, returns a well-defined probe
+})
+
+test('H2: a mission with a blocked goal is NOT satisfied', () => {
+  const mg = new MissionGraph('m', 'i', 'o')
+  mg.addGoal({ id: 'g1', statement: 'a' })
+  mg.addGoal({ id: 'g2', statement: 'b' })
+  mg.setGoalStatus('g1', 'satisfied')
+  mg.setGoalStatus('g2', 'blocked')
+  mg.addClaim(newClaim({ missionId: 'm', sense: 'net', operation: 'verify', verdict: 'ok', confidence: 0.9, verification: { passed: true, method: 't' } }, NOW))
+  assert.equal(mg.state().satisfied, false) // a blocked goal means not done
+})
+
+test('H3: no spurious contradiction from a multi-entity verdict; a real hypothesis conflict IS caught', () => {
+  const mg = new MissionGraph('m', 'i', 'o')
+  const web = newClaim({ missionId: 'm', sense: 'web', operation: 'observe', verdict: 'the page is slow and waits on the orders API', confidence: 0.7, entities: [{ id: 'web:page', sense: 'web', kind: 'page', label: 'page' }, { id: 'net:api', sense: 'net', kind: 'api', label: 'orders API' }] }, NOW)
+  const net = newClaim({ missionId: 'm', sense: 'net', operation: 'observe', verdict: 'the orders API host is reachable and fast', confidence: 0.8, entities: [{ id: 'net:api', sense: 'net', kind: 'api', label: 'orders API' }] }, NOW)
+  mg.addClaim(web)
+  mg.addClaim(net)
+  assert.equal(mg.state().contradictions.length, 0) // "waits on" is not a problem verdict about the API
+
+  const mg2 = new MissionGraph('m', 'i', 'o')
+  mg2.addClaim(newClaim({ missionId: 'm', sense: 'net', operation: 'infer', verdict: 'a', confidence: 0.7, hypotheses: [{ id: 'h.net', statement: 'net is the cause', prior: 0.5, status: 'refuted' }] }, NOW))
+  mg2.addClaim(newClaim({ missionId: 'm', sense: 'host', operation: 'infer', verdict: 'b', confidence: 0.7, hypotheses: [{ id: 'h.net', statement: 'net is the cause', prior: 0.5, status: 'supported' }] }, NOW))
+  assert.equal(mg2.state().contradictions.length, 1)
+  assert.equal(mg2.state().contradictions[0].subject, 'hypothesis:h.net')
+})
+
+test('H3 negation-aware: "not slow" reads as fine, not a problem', () => {
+  const mg = new MissionGraph('m', 'i', 'o')
+  mg.addClaim(newClaim({ missionId: 'm', sense: 'net', operation: 'observe', verdict: 'the api is not slow', confidence: 0.7, entities: [{ id: 'net:api', sense: 'net', kind: 'api', label: 'api' }] }, NOW))
+  mg.addClaim(newClaim({ missionId: 'm', sense: 'web', operation: 'observe', verdict: 'the api is healthy', confidence: 0.7, entities: [{ id: 'net:api', sense: 'net', kind: 'api', label: 'api' }] }, NOW))
+  assert.equal(mg.state().contradictions.length, 0) // both say "fine" → agree
+})
+
+test('M6: an act claim requiring consent but applied without consentedBy is surfaced as pending', () => {
+  const mg = new MissionGraph('m', 'i', 'o')
+  mg.addClaim(newClaim({ missionId: 'm', sense: 'net', operation: 'act', verdict: 'applied a fix', confidence: 0.9, actionResult: { status: 'applied', summary: 's', reversible: true, blastClass: 'B1', requiresConsent: true } }, NOW))
+  assert.ok(mg.state().pendingAction, 'a consent-less applied action must not pass silently')
+})
