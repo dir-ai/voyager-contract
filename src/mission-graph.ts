@@ -37,6 +37,7 @@ export class MissionGraph {
   readonly objective: string
   private goals = new Map<string, Goal>()
   private claims: CognitiveClaim[] = []
+  private executedProbes = new Set<string>()
 
   constructor(id: string, intent: string, objective: string) {
     this.id = id
@@ -80,9 +81,10 @@ export class MissionGraph {
     return this.claims.flatMap((c) => c.relationships)
   }
 
-  /** Planner: the highest-utility unobserved probe across all open goals. */
+  /** Planner: the highest-utility probe NOT already executed. Excluding executed
+   *  probes is what stops the loop from re-proposing the same probe forever. */
   private bestNextProbe(): NextProbe | null {
-    const probes = this.claims.flatMap((c) => c.suggestedNextProbes)
+    const probes = this.claims.flatMap((c) => c.suggestedNextProbes).filter((p) => !this.executedProbes.has(probeKey(p)))
     if (!probes.length) return null
     // utility = information gain per unit cost; guard cost 0 (Infinity/NaN) and a
     // non-finite/negative gain so the comparator is always well-ordered.
@@ -91,6 +93,11 @@ export class MissionGraph {
       return gain / Math.max(1e-6, p.cost ?? 1)
     }
     return probes.slice().sort((a, b) => utility(b) - utility(a))[0]
+  }
+
+  /** Mark a probe as executed so the planner never proposes it again. */
+  markProbeExecuted(probe: NextProbe): void {
+    this.executedProbes.add(probeKey(probe))
   }
 
   private causalChain(): CausalLink[] {
@@ -141,6 +148,11 @@ export class MissionGraph {
   memoryHarvest(): CognitiveClaim['memoryCandidates'] {
     return this.claims.flatMap((c) => c.memoryCandidates)
   }
+}
+
+/** Stable identity for a probe, used to remember which probes were executed. */
+function probeKey(p: NextProbe): string {
+  return `${p.sense}|${p.capability ?? ''}|${p.description}`
 }
 
 /** Two claims contradict when they disagree on a shared HYPOTHESIS (one supports

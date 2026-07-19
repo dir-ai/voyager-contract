@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { newClaim, refineClaim, CapabilityGraph, MissionGraph, seedFamilyCapabilities, runSlowOrdersMission } from '../dist/index.js'
+import { newClaim, refineClaim, parseClaim, CapabilityGraph, MissionGraph, seedFamilyCapabilities, runSlowOrdersMission } from '../dist/index.js'
 
 const NOW = 1_000
 
@@ -156,4 +156,29 @@ test('M6: an act claim requiring consent but applied without consentedBy is surf
   const mg = new MissionGraph('m', 'i', 'o')
   mg.addClaim(newClaim({ missionId: 'm', sense: 'net', operation: 'act', verdict: 'applied a fix', confidence: 0.9, actionResult: { status: 'applied', summary: 's', reversible: true, blastClass: 'B1', requiresConsent: true } }, NOW))
   assert.ok(mg.state().pendingAction, 'a consent-less applied action must not pass silently')
+})
+
+// ── Kimi: parseClaim validator + planner probe-tracking ────────────────────
+test('parseClaim: malformed model JSON → null (state() never explodes on it)', () => {
+  assert.equal(parseClaim({ confidence: 'high' }, NOW), null) // bad confidence type
+  assert.equal(parseClaim({ missionId: 'm', sense: 'net', operation: 'nope', verdict: 'x', confidence: 0.5 }, NOW), null) // bad op
+  assert.equal(parseClaim('not an object', NOW), null)
+  assert.equal(parseClaim(null, NOW), null)
+  // A valid one with a non-array evidence is coerced, not crashed.
+  const c = parseClaim({ missionId: 'm', sense: 'net', operation: 'observe', verdict: 'ok', confidence: 0.7, evidence: 'oops', unknowns: [1, 'real'] }, NOW)
+  assert.ok(c)
+  assert.deepEqual(c.evidence, [])
+  assert.deepEqual(c.unknowns, ['real'])
+  // It drops cleanly into a mission graph without throwing.
+  const mg = new MissionGraph('m', 'i', 'o')
+  assert.doesNotThrow(() => { mg.addClaim(c); mg.state() })
+})
+
+test('planner: an EXECUTED probe is not re-proposed (no infinite loop)', () => {
+  const mg = new MissionGraph('m', 'i', 'o')
+  mg.addClaim(newClaim({ missionId: 'm', sense: 'net', operation: 'observe', verdict: 'x', confidence: 0.6, suggestedNextProbes: [{ sense: 'net', description: 'probe-A', expectedInformationGain: 0.9, cost: 1 }] }, NOW))
+  const first = mg.state().bestNextProbe
+  assert.equal(first?.description, 'probe-A')
+  mg.markProbeExecuted(first!)
+  assert.equal(mg.state().bestNextProbe, null, 'the same probe must not be proposed again')
 })

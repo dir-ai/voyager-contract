@@ -203,6 +203,36 @@ export function newClaim(
   }
 }
 
+const OPERATIONS = new Set<Operation>(['observe', 'infer', 'simulate', 'act', 'verify', 'learn'])
+
+/** Validate + coerce an UNTRUSTED claim object (e.g. a model's JSON) into a valid
+ *  CognitiveClaim, or null if it can't be made safe. Without this a malformed
+ *  `{confidence:"high"}` or a missing array flows into the mission graph and
+ *  `state()` throws a TypeError deep in a flatMap. Every array field is coerced to
+ *  an array; unknown/extra keys are dropped; confidence is clamped. Never throws. */
+export function parseClaim(input: unknown, now: number): CognitiveClaim | null {
+  if (!input || typeof input !== 'object') return null
+  const o = input as Record<string, unknown>
+  const missionId = typeof o.missionId === 'string' && o.missionId ? o.missionId : null
+  const sense = typeof o.sense === 'string' && o.sense ? (o.sense as CognitiveClaim['sense']) : null
+  const operation = typeof o.operation === 'string' && OPERATIONS.has(o.operation as Operation) ? (o.operation as Operation) : null
+  const verdict = typeof o.verdict === 'string' ? o.verdict : null
+  const confidence = typeof o.confidence === 'number' ? o.confidence : NaN
+  if (!missionId || !sense || !operation || verdict == null || !Number.isFinite(confidence)) return null
+  const arr = <T>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : [])
+  const strs = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [])
+  return newClaim(
+    {
+      missionId, sense, operation, verdict, confidence,
+      goalId: typeof o.goalId === 'string' ? o.goalId : undefined,
+      evidence: arr(o.evidence), entities: arr(o.entities), relationships: arr(o.relationships),
+      hypotheses: arr(o.hypotheses), unknowns: strs(o.unknowns), suggestedNextProbes: arr(o.suggestedNextProbes),
+      predictedImpact: arr(o.predictedImpact), memoryCandidates: arr(o.memoryCandidates), artifacts: strs(o.artifacts),
+    },
+    now,
+  )
+}
+
 /** Merge a refinement into a prior claim (streaming / progressive update). The
  *  successor supersedes the prior, bumps the version, re-derives strength from the
  *  new confidence, and returns FRESH copies of every array/collection — the prior
