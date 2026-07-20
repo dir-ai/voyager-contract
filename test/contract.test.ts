@@ -182,3 +182,41 @@ test('planner: an EXECUTED probe is not re-proposed (no infinite loop)', () => {
   mg.markProbeExecuted(first!)
   assert.equal(mg.state().bestNextProbe, null, 'the same probe must not be proposed again')
 })
+
+// ── P0-B: content-addressed ids + lossless parseClaim ───────────────────────
+test('newClaim: two claims that differ ONLY in evidence get DIFFERENT ids (no collision)', () => {
+  const base = { missionId: 'm', sense: 'net' as const, operation: 'observe' as const, verdict: 'scanned', confidence: 0.8 }
+  const a = newClaim({ ...base, evidence: [{ what: '[high] exposed-service: redis on :6379' }] }, NOW)
+  const b = newClaim({ ...base, evidence: [{ what: '[high] weak-tls: TLS1.0 accepted' }] }, NOW)
+  assert.notEqual(a.id, b.id) // same mission/sense/op/verdict/ms — but different findings
+  // and identical content is still deterministic
+  const a2 = newClaim({ ...base, evidence: [{ what: '[high] exposed-service: redis on :6379' }] }, NOW)
+  assert.equal(a.id, a2.id)
+})
+
+test('parseClaim: PRESERVES provenance, causalChain, contradictions, actionResult, verification, continuationState', () => {
+  const raw = {
+    missionId: 'm', sense: 'net', operation: 'act', verdict: 'proposed a fix', confidence: 0.6,
+    provenance: [{ source: 'voyager-net', fetchedAt: 5 }],
+    causalChain: [{ cause: 'a', effect: 'b', confidence: 0.7 }],
+    contradictions: [{ claimA: 'c-1', claimB: 'c-2', subject: 'x', note: 'disagree' }],
+    actionResult: { status: 'withheld', summary: 'add DMARC', blastClass: 'B1', reversible: true, requiresConsent: true },
+    verification: { passed: null, method: 're-sense' },
+    continuationState: { cursor: 42 },
+    evidence: [{ what: 'ok' }, { bogus: true }], // second element is malformed → dropped
+  }
+  const c = parseClaim(raw, NOW)
+  assert.ok(c)
+  assert.equal(c!.provenance.length, 1)
+  assert.equal(c!.causalChain.length, 1)
+  assert.equal(c!.contradictions.length, 1)
+  assert.equal(c!.actionResult?.status, 'withheld')
+  assert.equal(c!.verification?.method, 're-sense')
+  assert.equal((c!.continuationState as { cursor: number }).cursor, 42)
+  assert.equal(c!.evidence.length, 1) // the malformed evidence element was dropped, the good one kept
+})
+
+test('parseClaim: still rejects a structurally-invalid claim, never throws', () => {
+  assert.equal(parseClaim({ missionId: 'm', sense: 'net', operation: 'observe', confidence: 'high' }, NOW), null)
+  assert.equal(parseClaim(null, NOW), null)
+})

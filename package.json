@@ -1,6 +1,6 @@
 {
   "name": "@dir-ai/voyager-contract",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Voyager's cognitive nervous system: a versioned, model-independent contract for how one universal agent decomposes intent, discovers capabilities, orchestrates modular senses, links evidence into causal chains, acts through consent, and verifies. Contract + Capability Graph + Mission Graph.",
   "type": "module",
   "license": "MIT",

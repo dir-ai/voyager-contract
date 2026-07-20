@@ -5,13 +5,19 @@ export interface Goal {
   missionId: string
   parentGoalId?: string
   statement: string
-  status: 'open' | 'satisfied' | 'blocked'
+  /** `partial` = advanced but not on the full required evidence; `failed` = the
+   *  evidence the goal needed never arrived. Both count as NOT satisfied — only a
+   *  goal that is truly `satisfied` lets the mission be satisfied. */
+  status: 'open' | 'satisfied' | 'partial' | 'failed' | 'blocked'
   /** Goals that must be satisfied first. */
   dependsOn: string[]
 }
 
 export interface MissionState {
   openGoals: Goal[]
+  /** Every goal with its status — so a caller can SEE partial/failed coverage
+   *  instead of inferring completeness from an empty openGoals list. */
+  goals: Goal[]
   unknowns: string[]
   contradictions: CognitiveClaim['contradictions']
   /** The single most informative thing to do next (planner output). */
@@ -134,6 +140,7 @@ export class MissionGraph {
     const allGoalsSatisfied = goals.length > 0 && goals.every((g) => g.status === 'satisfied')
     return {
       openGoals,
+      goals,
       unknowns: [...new Set(this.claims.flatMap((c) => c.unknowns))],
       contradictions: this.claims.flatMap((c) => c.contradictions),
       bestNextProbe: this.bestNextProbe(),
